@@ -29,11 +29,10 @@ else:
         "pip install", "npm install", "apt install",
     ]
 
-# Applies on every OS — reading these is blocked outright, never asked
 SENSITIVE_PATTERNS = [
     "login data", "cookies", ".ssh", "id_rsa", ".env", "credentials",
     "wallet.dat", "appdata\\roaming", "\\google\\chrome\\user data",
-    "keychain", "password", ".pem", ".pfx",
+    "keychain", "password", ".pem", ".pfx", "chrome://settings",
 ]
 
 
@@ -56,7 +55,7 @@ def run_command(command: str, auto_approve: bool = False, timeout: int = 30) -> 
         return (f"[BLOCKED] This command matches a destructive or sensitive-data pattern and will never run: {command}", False)
 
     if tier == "CONFIRM" and not auto_approve:
-        answer = input(f"  ⚠️  About to run: {command}\n  Proceed? [y/N]: ").strip().lower()
+        answer = input(f"  WARNING - about to run: {command}\n  Proceed? [y/N]: ").strip().lower()
         if answer != "y":
             return ("[SKIPPED] User did not approve this command.", False)
 

@@ -31,6 +31,7 @@ def main():
 
     agent = Agent()
     task = args.task
+    cwd = os.getcwd()  # tracked across the whole task
 
     print(f"{YELLOW}Task:{RESET} {task}\n")
 
@@ -48,7 +49,7 @@ def main():
         print(f"{tier_color}[{tier}]{RESET} {command}")
         print(f"{DIM}  reason: {step.get('reason', '')}{RESET}")
 
-        output, executed = run_command(command, auto_approve=args.yes)
+        output, executed, cwd = run_command(command, cwd, auto_approve=args.yes)
         print(f"{output}\n")
 
         agent.record(command, output)

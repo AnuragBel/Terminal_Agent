@@ -1,5 +1,5 @@
 [project]
-name = "terminal-agent"
+name = "tagent-cli"
 version = "0.1.0"
 description = "A plain-English terminal agent that plans and runs shell commands for you."
 readme = "README.md"

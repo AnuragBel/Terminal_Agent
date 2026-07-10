@@ -1,12 +1,10 @@
 """
-Executes shell commands with a three-tier safety model:
-  1. BLOCKED   - never run, no matter what (destructive or sensitive-data patterns)
-  2. CONFIRM   - ask the user before running (risky but sometimes legitimate)
-  3. AUTO      - safe to run without asking
+Executes shell commands with a three-tier safety model and persistent working directory.
 """
 
 import subprocess
 import platform as plt
+import os
 
 IS_WINDOWS = plt.system() == "Windows"
 
@@ -47,26 +45,40 @@ def classify(command: str) -> str:
     return "AUTO"
 
 
-def run_command(command: str, auto_approve: bool = False, timeout: int = 30) -> tuple[str, bool]:
-    """Returns (output_text, executed_bool)."""
+def run_command(command: str, cwd: str, auto_approve: bool = False, timeout: int = 30):
+    """
+    Returns (output_text, executed_bool, new_cwd).
+    'cd' commands are handled directly in Python so directory changes
+    persist across commands, instead of being lost when each subprocess exits.
+    """
     tier = classify(command)
 
     if tier == "BLOCKED":
-        return (f"[BLOCKED] This command matches a destructive or sensitive-data pattern and will never run: {command}", False)
+        return (f"[BLOCKED] This command matches a destructive or sensitive-data pattern and will never run: {command}", False, cwd)
 
     if tier == "CONFIRM" and not auto_approve:
         answer = input(f"  WARNING - about to run: {command}\n  Proceed? [y/N]: ").strip().lower()
         if answer != "y":
-            return ("[SKIPPED] User did not approve this command.", False)
+            return ("[SKIPPED] User did not approve this command.", False, cwd)
+
+    stripped = command.strip()
+
+    # Handle "cd" specially so the directory change actually persists
+    if stripped == "cd" or stripped.startswith("cd "):
+        target = stripped[2:].strip().strip('"').strip("'") or os.path.expanduser("~")
+        new_dir = target if os.path.isabs(target) else os.path.normpath(os.path.join(cwd, target))
+        if os.path.isdir(new_dir):
+            return (f"Changed directory to: {new_dir}", True, new_dir)
+        return (f"[ERROR] No such directory: {new_dir}", False, cwd)
 
     try:
         result = subprocess.run(
-            command, shell=True, capture_output=True, text=True,
+            command, shell=True, cwd=cwd, capture_output=True, text=True,
             timeout=timeout, stdin=subprocess.DEVNULL
         )
         output = (result.stdout or "") + (result.stderr or "")
-        return (output.strip() or "(no output)", True)
+        return (output.strip() or "(no output)", True, cwd)
     except subprocess.TimeoutExpired:
-        return (f"[TIMEOUT] Command exceeded {timeout}s and was killed.", False)
+        return (f"[TIMEOUT] Command exceeded {timeout}s and was killed.", False, cwd)
     except Exception as e:
-        return (f"[ERROR] {e}", False)
+        return (f"[ERROR] {e}", False, cwd)

@@ -72,8 +72,7 @@ A hard **12-step limit** per task also prevents runaway loops.
 ## 📦 Install
 
 ```bash
-git clone https://github.com/AnuragBel/terminal-agent.git
-cd terminal-agent
+pip install tagent-cli
 ```
 
 Get a free Groq API key → [console.groq.com](https://console.groq.com)

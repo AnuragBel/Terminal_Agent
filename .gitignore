@@ -6,3 +6,4 @@ build/
 *.egg-info/venv/
 venv/
 terminal_agent.egg-info/
+tagent_cli.egg-info/

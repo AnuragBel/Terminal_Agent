@@ -7,3 +7,9 @@ build/
 venv/
 terminal_agent.egg-info/
 tagent_cli.egg-info/
+audit.log
+*.wav
+.env
+__pycache__/
+*.pyc
+venv/

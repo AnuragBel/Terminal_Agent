@@ -11,20 +11,28 @@ IS_WINDOWS = plt.system() == "Windows"
 if IS_WINDOWS:
     BLOCKED_PATTERNS = [
         "rd /s /q c:\\", "format c:", "del /f /s /q c:\\*", "runas",
-    ]
+        ".exe'", ".exe\"", ".msi'", ".msi\"", ".bat'", ".bat\"",
+        ".scr'", ".scr\"", ".apk'", ".apk\"", 
+    ]  # block executable downloads outright
+    
     CONFIRM_PATTERNS = [
         "del ", "rd ", "rmdir", "taskkill", "shutdown",
         "remove-item", "stop-process", "pip install", "npm install",
+        "start-process",
+        "invoke-webrequest", "curl ", "wget ",
     ]
 else:
     BLOCKED_PATTERNS = [
         "rm -rf /", "mkfs", "dd if=", ":(){ :|:& };:", "> /dev/sda",
         "chmod -R 777 /", "curl | bash", "wget | sh", "runas",
+        ".exe'", ".exe\"", ".msi'", ".msi\"", ".bat'", ".bat\"",
+        ".scr'", ".scr\"", ".apk'", ".apk\"",
     ]
     CONFIRM_PATTERNS = [
         "rm ", "sudo", "mv ", "chmod", "chown", "kill", "shutdown", "reboot",
         "git push --force", "docker rm", "docker system prune",
-        "pip install", "npm install", "apt install",
+        "pip install", "npm install", "apt install", "start-process",
+        "invoke-webrequest", "curl ", "wget ",
     ]
 
 SENSITIVE_PATTERNS = [

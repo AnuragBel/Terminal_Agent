@@ -5,16 +5,20 @@ from groq import Groq
 from dotenv import load_dotenv
 import httpx
 import time
+import re
 
 load_dotenv()
 
-client = Groq(http_client=httpx.Client(http2=False))  # picks up GROQ_API_KEY from env, HTTP/1.1 to avoid WSL2 HTTP/2 hang
+client = Groq(http_client=httpx.Client(http2=False))  
 
 from .output import (
     print_task, print_router, print_tool_call, print_write_confirmation,
     print_critical_confirmation, print_tool_result, print_final_answer,
     print_fatal_error,
 )
+
+def _redact(text: str) -> str:
+    return re.sub(r'(--connection-token=|token=|password=|key=)\S+', r'\1[REDACTED]', text)
 
 # ---------------------------------------------------------------------------
 # 1. TIER REGISTRY — central source of truth for risk level per tool
@@ -257,11 +261,14 @@ def build_groq_tools():
     ]
 
 
-def run_agent_turn(messages: list, retries: int = 2):
+def run_agent_turn(messages: list, retries: int = 2, max_turns: int = 2, _turn: int = 0):
+    if _turn >= max_turns:
+        return "[STOPPED] Reached the safety limit for chained actions in one task. If you need more, ask again specifically."
+
     for attempt in range(retries + 1):
         try:
             response = client.chat.completions.create(
-                model="llama-3.1-8b-instant",
+                model="llama-3.3-70b-versatile",
                 messages=messages,
                 tools=build_groq_tools(),
                 tool_choice="auto",
@@ -271,7 +278,6 @@ def run_agent_turn(messages: list, retries: int = 2):
         except Exception as e:
             if attempt == retries:
                 return f"[ERROR after {retries+1} attempts] {e}"
-            time.sleep(2)
             continue
 
     msg = response.choices[0].message
@@ -286,7 +292,8 @@ def run_agent_turn(messages: list, retries: int = 2):
                 "tool_call_id": call.id,
                 "content": json.dumps(result),
             })
-        return run_agent_turn(messages, retries)
+        return run_agent_turn(messages, retries, max_turns, _turn + 1)
+
     return msg.content
 
 @register_tool(
@@ -410,6 +417,279 @@ def deboard_user(username: str, nfs_backup_path: str):
         "user_deleted": del_result.returncode == 0,
         "delete_stderr": del_result.stderr.strip() if del_result.returncode != 0 else None,
     }
+    
+# ---------------------------------------------------------------------------
+# USER MANAGEMENT
+# ---------------------------------------------------------------------------
+
+@register_tool(
+    tier="WRITE",
+    schema={
+        "name": "create_user",
+        "description": "Create a new Linux user with a home directory and bash shell",
+        "parameters": {
+            "type": "object",
+            "properties": {"username": {"type": "string"}},
+            "required": ["username"],
+        },
+    },
+)
+def create_user(username: str):
+    result = subprocess.run(
+        ["sudo", "useradd", "-m", "-s", "/bin/bash", username],
+        capture_output=True, text=True
+    )
+    return {"success": result.returncode == 0, "stderr": result.stderr}
+
+
+@register_tool(
+    tier="CRITICAL",
+    schema={
+        "name": "delete_user",
+        "description": "Delete a Linux user AND their home directory permanently",
+        "parameters": {
+            "type": "object",
+            "properties": {"username": {"type": "string"}},
+            "required": ["username"],
+        },
+    },
+)
+def delete_user(username: str):
+    result = subprocess.run(
+        ["sudo", "userdel", "-r", username],
+        capture_output=True, text=True
+    )
+    return {"success": result.returncode == 0, "stderr": result.stderr}
+
+
+@register_tool(
+    tier="READ",
+    schema={
+        "name": "get_last_login",
+        "description": "Check the last login time of a specific user, or all users if none given",
+        "parameters": {
+            "type": "object",
+            "properties": {"username": {"type": "string", "description": "leave empty for all users"}},
+            "required": [],
+        },
+    },
+)
+def get_last_login(username: str = ""):
+    cmd = ["lastlog", "-u", username] if username else ["lastlog"]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    return {"result": result.stdout.strip()}
+
+
+@register_tool(
+    tier="READ",
+    schema={
+        "name": "get_user_activity",
+        "description": "Check login/session history and current activity for a user",
+        "parameters": {
+            "type": "object",
+            "properties": {"username": {"type": "string"}},
+            "required": ["username"],
+        },
+    },
+)
+def get_user_activity(username: str):
+    last_result = subprocess.run(["last", username], capture_output=True, text=True)
+    who_result = subprocess.run(["who", "-u"], capture_output=True, text=True)
+    return {"login_history": last_result.stdout.strip(), "current_sessions": who_result.stdout.strip()}
+
+
+@register_tool(
+    tier="WRITE",
+    schema={
+        "name": "setup_vnc",
+        "description": "Set up VNC server access for a user on a specific display port",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "username": {"type": "string"},
+                "display": {"type": "integer", "description": "VNC display number, e.g. 1 for :1"},
+            },
+            "required": ["username", "display"],
+        },
+    },
+)
+def setup_vnc(username: str, display: int):
+    # Runs vncserver as the target user via sudo -u
+    result = subprocess.run(
+        ["sudo", "-u", username, "vncserver", f":{display}"],
+        capture_output=True, text=True
+    )
+    return {"success": result.returncode == 0, "output": result.stdout.strip(), "stderr": result.stderr}
+
+
+@register_tool(
+    tier="WRITE",
+    schema={
+        "name": "grant_directory_access",
+        "description": "Grant a user read/write/execute permission to a specific directory via ACL",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "username": {"type": "string"},
+                "path": {"type": "string"},
+            },
+            "required": ["username", "path"],
+        },
+    },
+)
+def grant_directory_access(username: str, path: str):
+    result = subprocess.run(
+        ["sudo", "setfacl", "-R", "-m", f"u:{username}:rwx", path],
+        capture_output=True, text=True
+    )
+    return {"success": result.returncode == 0, "stderr": result.stderr}
+
+
+# ---------------------------------------------------------------------------
+# PROCESS MANAGEMENT
+# ---------------------------------------------------------------------------
+
+@register_tool(
+    tier="READ",
+    schema={
+        "name": "get_process_status",
+        "description": "View process status for a specific user",
+        "parameters": {
+            "type": "object",
+            "properties": {"username": {"type": "string"}},
+            "required": ["username"],
+        },
+    },
+)
+def get_process_status(username: str):
+    result = subprocess.run(["ps", "-u", username, "-f"], capture_output=True, text=True)
+    return {"result": _redact(result.stdout.strip())}
+
+@register_tool(
+    tier="READ",
+    schema={
+        "name": "get_resource_usage",
+        "description": "Check aggregate CPU/memory usage by a user's processes",
+        "parameters": {
+            "type": "object",
+            "properties": {"username": {"type": "string"}},
+            "required": ["username"],
+        },
+    },
+)
+def get_resource_usage(username: str):
+    result = subprocess.run(
+        ["ps", "-u", username, "-o", "pid,%cpu,%mem,cmd"],
+        capture_output=True, text=True
+    )
+    return {"result": _redact(result.stdout.strip())}
+
+
+@register_tool(
+    tier="WRITE",
+    schema={
+        "name": "stop_process",
+        "description": "Gracefully stop a process by PID (SIGTERM)",
+        "parameters": {
+            "type": "object",
+            "properties": {"pid": {"type": "integer"}},
+            "required": ["pid"],
+        },
+    },
+)
+def stop_process(pid: int):
+    result = subprocess.run(["kill", "-15", str(pid)], capture_output=True, text=True)
+    return {"success": result.returncode == 0, "stderr": result.stderr}
+
+
+@register_tool(
+    tier="WRITE",
+    schema={
+        "name": "restart_service",
+        "description": "Restart a systemd-managed service",
+        "parameters": {
+            "type": "object",
+            "properties": {"service_name": {"type": "string"}},
+            "required": ["service_name"],
+        },
+    },
+)
+def restart_service(service_name: str):
+    result = subprocess.run(
+        ["sudo", "systemctl", "restart", service_name],
+        capture_output=True, text=True
+    )
+    return {"success": result.returncode == 0, "stderr": result.stderr}
+
+
+@register_tool(
+    tier="CRITICAL",
+    schema={
+        "name": "force_kill_process",
+        "description": "Force-kill a process by PID (SIGKILL) — cannot be caught or ignored by the process",
+        "parameters": {
+            "type": "object",
+            "properties": {"pid": {"type": "integer"}},
+            "required": ["pid"],
+        },
+    },
+)
+def force_kill_process(pid: int):
+    result = subprocess.run(["kill", "-9", str(pid)], capture_output=True, text=True)
+    return {"success": result.returncode == 0, "stderr": result.stderr}
+
+
+@register_tool(
+    tier="CRITICAL",
+    schema={
+        "name": "kill_all_user_processes",
+        "description": "Kill ALL processes belonging to a specific user. Shows affected PIDs first.",
+        "parameters": {
+            "type": "object",
+            "properties": {"username": {"type": "string"}},
+            "required": ["username"],
+        },
+    },
+)
+def kill_all_user_processes(username: str):
+    # Show affected PIDs first, per safety rule 3 in your spec
+    preview = subprocess.run(
+        ["ps", "-u", username, "-o", "pid,cmd"],
+        capture_output=True, text=True
+    )
+    result = subprocess.run(["pkill", "-u", username], capture_output=True, text=True)
+    return {
+        "affected_processes": preview.stdout.strip(),
+        "success": result.returncode == 0,
+        "stderr": result.stderr,
+    }
+
+
+@register_tool(
+    tier="CRITICAL",
+    schema={
+        "name": "restrict_user_process_limit",
+        "description": "Restrict the number of processes a user can run, via limits.conf",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "username": {"type": "string"},
+                "max_processes": {"type": "integer"},
+            },
+            "required": ["username", "max_processes"],
+        },
+    },
+)
+def restrict_user_process_limit(username: str, max_processes: int):
+    line_soft = f"{username} soft nproc {max_processes}\n"
+    line_hard = f"{username} hard nproc {max_processes}\n"
+    try:
+        with open("/etc/security/limits.conf", "a") as f:
+            f.write(line_soft)
+            f.write(line_hard)
+        return {"success": True, "added": [line_soft.strip(), line_hard.strip()]}
+    except PermissionError:
+        return {"success": False, "error": "Permission denied — this script needs sudo/root to edit limits.conf"}
 
 
 # ---------------------------------------------------------------------------
@@ -425,14 +705,21 @@ if __name__ == "__main__":
             continue
         convo = [
     {"role": "system", "content": (
-        "You are a sysadmin assistant. For every task, call the appropriate "
+        "You are a sysadmin assistant. Always respond by calling the appropriate "
         "tool function to get real data — never guess or answer from memory.\n\n"
+
+        "SCOPE RULES:\n"
+        "- Call ONLY the tool(s) directly needed to answer the user's specific "
+        "request, then stop and report the result.\n"
+        "- Do NOT chain into unrelated checks or actions the user did not ask for.\n"
+        "- NEVER stop, kill, or restart a process unless the user explicitly asked "
+        "to stop/kill/restart something.\n\n"
 
         "TOOL USE RULES:\n"
         "- You only have access to the tools explicitly provided to you in this "
         "conversation. Never attempt to call any tool not in that list.\n"
-        "- Never guess, modify, 'correct', or auto-complete file paths the user "
-        "gives you — use them exactly as provided, including usernames in paths.\n"
+        "- Never guess, modify, 'correct', or auto-complete file paths or usernames "
+        "the user gives you — use them exactly as provided.\n"
         "- Once a tool result is returned, do not call the same tool again for "
         "the same question unless the first result was an error.\n\n"
 
@@ -442,7 +729,7 @@ if __name__ == "__main__":
         "re-format that raw data yourself.\n"
         "- Never write literal function-call syntax like '<function=...>' in "
         "your text response — that is not how tools work and will not execute "
-        "anything. It will only confuse the user.\n"
+        "anything.\n"
         "- Respond with ONLY a short 1-3 sentence takeaway: flag anything "
         "concerning (e.g. usage above 85%), otherwise confirm things look healthy.\n"
         "- Ignore snap package mounts (snapfuse filesystems) entirely — they "

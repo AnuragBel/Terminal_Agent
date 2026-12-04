@@ -10,8 +10,6 @@ from dotenv import load_dotenv
 from .agent import Agent
 from .executor import run_command, classify
 from .agents.router import Router
-from .agents.research_agent import ResearchAgent
-from .agents.sysadmin_tools_integration import run_agent_turn
 
 GREEN = "\033[92m"
 YELLOW = "\033[93m"
@@ -40,11 +38,15 @@ def main():
     print(f"{DIM}[router] -> {agent_choice}{RESET}\n")
 
     if agent_choice == "research":
+        from .agents.research_agent import ResearchAgent
+
         research_agent = ResearchAgent()
         answer = research_agent.answer(task)
         print(f"{GREEN}✓ Done —{RESET} {answer}")
         return
     if agent_choice == "sysadmin":
+        from .agents.sysadmin_tools_integration import run_agent_turn
+
         convo = [
             {"role": "system", "content": "You are a sysadmin assistant. Always respond by calling the appropriate tool function — never answer sysadmin questions directly in text."},
             {"role": "user", "content": task},

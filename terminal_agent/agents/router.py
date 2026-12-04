@@ -7,7 +7,7 @@ import os
 import json
 from groq import Groq, RateLimitError
 
-ROUTER_MODEL = "llama-3.1-8b-instant"
+ROUTER_MODEL = "openai/gpt-oss-20b"
 
 ROUTER_PROMPT = """You are a task router for a personal AI assistant with three specialists:
 - "system": tasks that need to run shell commands, open apps/websites, manage files,

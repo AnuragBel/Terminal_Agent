@@ -26,14 +26,15 @@ else:
         "rm -rf /", "mkfs", "dd if=", ":(){ :|:& };:", "> /dev/sda",
         "chmod -R 777 /", "curl | bash", "wget | sh", "runas",
         ".exe'", ".exe\"", ".msi'", ".msi\"", ".bat'", ".bat\"",
-        ".scr'", ".scr\"", ".apk'", ".apk\"",
+        ".scr'", ".scr\"", ".apk'", ".apk\"", "userdel -r", "userdel --remove",
     ]
     CONFIRM_PATTERNS = [
         "rm ", "sudo", "mv ", "chmod", "chown", "kill", "shutdown", "reboot",
         "git push --force", "docker rm", "docker system prune",
         "pip install", "npm install", "apt install", "start-process",
         "invoke-webrequest", "curl ", "wget ",
-    ]
+        "pkill", "visudo", "limits.conf", "setfacl",
+]       
 
 SENSITIVE_PATTERNS = [
     "login data", "cookies", ".ssh", "id_rsa", ".env", "credentials",

@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 import httpx
 import time
 import re
+import subprocess
 
 load_dotenv()
 
@@ -18,7 +19,9 @@ from .output import (
 )
 
 def _redact(text: str) -> str:
-    return re.sub(r'(--connection-token=|token=|password=|key=)\S+', r'\1[REDACTED]', text)
+    """Basic redaction for anything that looks like a password/token in command output."""
+    text = re.sub(r'(password|passwd|token|key)\s*[:=]\s*\S+', r'\1: [REDACTED]', text, flags=re.IGNORECASE)
+    return text
 
 # ---------------------------------------------------------------------------
 # 1. TIER REGISTRY — central source of truth for risk level per tool
@@ -268,7 +271,7 @@ def run_agent_turn(messages: list, retries: int = 2, max_turns: int = 2, _turn: 
     for attempt in range(retries + 1):
         try:
             response = client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
+                model="openai/gpt-oss-120b",
                 messages=messages,
                 tools=build_groq_tools(),
                 tool_choice="auto",
@@ -418,6 +421,16 @@ def deboard_user(username: str, nfs_backup_path: str):
         "delete_stderr": del_result.stderr.strip() if del_result.returncode != 0 else None,
     }
     
+import subprocess
+import re
+
+
+def _redact(text: str) -> str:
+    """Basic redaction for anything that looks like a password/token in command output."""
+    text = re.sub(r'(password|passwd|token|key)\s*[:=]\s*\S+', r'\1: [REDACTED]', text, flags=re.IGNORECASE)
+    return text
+
+
 # ---------------------------------------------------------------------------
 # USER MANAGEMENT
 # ---------------------------------------------------------------------------
@@ -538,11 +551,24 @@ def setup_vnc(username: str, display: int):
     },
 )
 def grant_directory_access(username: str, path: str):
+    # Grant access to existing files/dirs
     result = subprocess.run(
         ["sudo", "setfacl", "-R", "-m", f"u:{username}:rwx", path],
         capture_output=True, text=True
     )
-    return {"success": result.returncode == 0, "stderr": result.stderr}
+    if result.returncode != 0:
+        return {"success": False, "stderr": result.stderr}
+
+    # Also set default ACL so NEW files created later inherit the same permission
+    default_result = subprocess.run(
+        ["sudo", "setfacl", "-R", "-d", "-m", f"u:{username}:rwx", path],
+        capture_output=True, text=True
+    )
+    return {
+        "success": default_result.returncode == 0,
+        "stderr": default_result.stderr,
+        "note": "Applied both current and default ACL — new files created later will inherit access too.",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -564,6 +590,7 @@ def grant_directory_access(username: str, path: str):
 def get_process_status(username: str):
     result = subprocess.run(["ps", "-u", username, "-f"], capture_output=True, text=True)
     return {"result": _redact(result.stdout.strip())}
+
 
 @register_tool(
     tier="READ",
@@ -681,16 +708,51 @@ def kill_all_user_processes(username: str):
     },
 )
 def restrict_user_process_limit(username: str, max_processes: int):
-    line_soft = f"{username} soft nproc {max_processes}\n"
-    line_hard = f"{username} hard nproc {max_processes}\n"
-    try:
-        with open("/etc/security/limits.conf", "a") as f:
-            f.write(line_soft)
-            f.write(line_hard)
-        return {"success": True, "added": [line_soft.strip(), line_hard.strip()]}
-    except PermissionError:
-        return {"success": False, "error": "Permission denied — this script needs sudo/root to edit limits.conf"}
+    # Safety floor — prevents locking the user (or root, if misapplied) out of their own shell.
+    # A bash login shell alone can spawn several processes; going lower risks an unusable account.
+    MIN_SAFE_LIMIT = 20
+    if max_processes < MIN_SAFE_LIMIT:
+        return {
+            "success": False,
+            "error": f"Refused — {max_processes} is below the safe minimum of {MIN_SAFE_LIMIT}. "
+                     f"This could lock the user out of their own shell.",
+        }
 
+    limits_file = "/etc/security/limits.conf"
+
+    # Read current contents via sudo (works even if this process isn't root)
+    read_result = subprocess.run(
+        ["sudo", "cat", limits_file], capture_output=True, text=True
+    )
+    if read_result.returncode != 0:
+        return {"success": False, "error": f"Could not read {limits_file}: {read_result.stderr}"}
+
+    # Strip out any existing nproc lines for this exact user to avoid duplicates/conflicts
+    existing_lines = read_result.stdout.splitlines()
+    filtered_lines = [
+        line for line in existing_lines
+        if not (line.strip().startswith(username) and "nproc" in line)
+    ]
+
+    new_soft = f"{username} soft nproc {max_processes}"
+    new_hard = f"{username} hard nproc {max_processes}"
+    filtered_lines.extend([new_soft, new_hard])
+    new_content = "\n".join(filtered_lines) + "\n"
+
+    # Write back via sudo tee (no direct open() — avoids PermissionError, keeps consistency
+    # with every other WRITE/CRITICAL tool in this file)
+    write_result = subprocess.run(
+        ["sudo", "tee", limits_file],
+        input=new_content, capture_output=True, text=True
+    )
+    if write_result.returncode != 0:
+        return {"success": False, "error": f"Failed to write {limits_file}: {write_result.stderr}"}
+
+    return {
+        "success": True,
+        "added": [new_soft, new_hard],
+        "note": "Existing nproc entries for this user were replaced, not duplicated.",
+    }
 
 # ---------------------------------------------------------------------------
 # Example usage

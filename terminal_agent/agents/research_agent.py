@@ -8,7 +8,7 @@ import os
 from groq import Groq
 from .search_tool import search
 
-RESEARCH_MODEL = "llama-3.3-70b-versatile"
+RESEARCH_MODEL = "openai/gpt-oss-120b"
 
 RESEARCH_SYSTEM_PROMPT = """You are a research assistant. Answer the user's question
 clearly and concisely in plain text (2-5 sentences unless more detail is asked for),

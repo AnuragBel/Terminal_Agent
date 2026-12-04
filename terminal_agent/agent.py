@@ -19,7 +19,7 @@ def detect_platform() -> str:
         return "Linux/WSL Ubuntu"
     return system
 
-MODEL = "llama-3.3-70b-versatile"
+MODEL = "openai/gpt-oss-120b"
 MAX_ITERATIONS = 6  # hard budget so the agent can never loop forever
 
 SYSTEM_PROMPT = r"""You are a terminal automation agent running on {platform}.
@@ -70,8 +70,8 @@ must be launched via powershell.exe as a bridge):
   
   Playing a song/video on YouTube (this actually plays it, not just opens a search page):
 - Step 1: resolve the search term to a real video ID, with NO browser involved:
-  yt-dlp --get-id "ytsearch1:<song name or topic>"
-  This prints exactly one video ID on its own line.
+  yt-dlp --flat-playlist --no-warnings --get-id "ytsearch1:<song name or topic>"
+  This prints only one video ID on its own line (and --flat-playlist skips format/JS challenge extraction so it stays fast and warning-free).
 - Step 2: open the DIRECT watch URL using that ID (YouTube's watch pages autoplay
   by default, so opening this actually starts playback):
   powershell.exe -Command "Start-Process 'https://www.youtube.com/watch?v=<ID>'"
